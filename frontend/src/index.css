@@ -1,0 +1,231 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    color: #0f172a;
+    background-color: #f3f6fb;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    overflow-x: hidden;
+    background:
+      radial-gradient(circle at 12% 18%, rgba(199, 210, 254, 0.72) 0%, transparent 45%),
+      radial-gradient(circle at 86% 14%, rgba(221, 214, 254, 0.68) 0%, transparent 42%),
+      radial-gradient(circle at 76% 82%, rgba(186, 230, 253, 0.62) 0%, transparent 46%),
+      radial-gradient(circle at 18% 85%, rgba(233, 213, 255, 0.5) 0%, transparent 40%),
+      linear-gradient(135deg, #f8fafc 0%, #eef2ff 48%, #f5f3ff 100%);
+    background-attachment: fixed;
+  }
+}
+
+/* Liquid Glass Ambient Floating Orbs */
+.liquid-orb {
+  position: fixed;
+  border-radius: 9999px;
+  filter: blur(72px);
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: 0;
+  animation: liquidFloat 18s ease-in-out infinite alternate;
+}
+
+.liquid-orb-1 {
+  width: 380px;
+  height: 380px;
+  top: -80px;
+  left: -60px;
+  background: linear-gradient(135deg, #a5b4fc, #c4b5fd);
+}
+
+.liquid-orb-2 {
+  width: 340px;
+  height: 340px;
+  bottom: -90px;
+  right: -60px;
+  background: linear-gradient(135deg, #93c5fd, #a5f3fc);
+  animation-delay: -6s;
+}
+
+.liquid-orb-3 {
+  width: 260px;
+  height: 260px;
+  top: 42%;
+  left: 55%;
+  background: linear-gradient(135deg, #ddd6fe, #fbcfe8);
+  opacity: 0.35;
+  animation-delay: -11s;
+}
+
+@keyframes liquidFloat {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(24px, -18px, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-18px, 22px, 0) scale(0.96);
+  }
+}
+
+/* Core Liquid Glass Surface */
+.glass-card {
+  background: rgba(255, 255, 255, 0.56);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 22px;
+  box-shadow:
+    0 12px 36px -10px rgba(30, 41, 59, 0.08),
+    0 2px 10px -2px rgba(30, 41, 59, 0.04),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.85);
+  transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease, background 0.22s ease;
+}
+
+.glass-card-hover:hover {
+  background: rgba(255, 255, 255, 0.68);
+  border-color: rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 18px 42px -12px rgba(79, 70, 229, 0.12),
+    0 4px 12px -2px rgba(30, 41, 59, 0.05),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.95);
+}
+
+.glass-panel-strong {
+  background: rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 24px;
+  box-shadow:
+    0 24px 64px -16px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.95);
+}
+
+.glass-input {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 14px;
+  transition: all 0.2s ease;
+  outline: none;
+}
+
+.glass-input:focus {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(99, 102, 241, 0.6);
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.12);
+}
+
+.glass-pill {
+  background: rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  border-radius: 9999px;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+  color: #ffffff;
+  border-radius: 14px;
+  box-shadow:
+    0 8px 20px -6px rgba(79, 70, 229, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: transform 0.18s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow:
+    0 12px 24px -6px rgba(79, 70, 229, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-glass {
+  background: rgba(255, 255, 255, 0.6);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  color: #1e293b;
+  border-radius: 14px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  transition: all 0.2s ease;
+}
+
+.btn-glass:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.85);
+  transform: translateY(-1px);
+}
+
+.btn-glass:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Status Badges */
+.badge-correct {
+  background: rgba(34, 197, 94, 0.16);
+  color: #15803d;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  backdrop-filter: blur(10px);
+}
+
+.badge-wrong {
+  background: rgba(239, 68, 68, 0.16);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  backdrop-filter: blur(10px);
+}
+
+.badge-pending {
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(10px);
+}
+
+/* Score Pop Animation */
+@keyframes scorePop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-score-pop {
+  animation: scorePop 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeInUp 0.28s ease-out forwards;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
