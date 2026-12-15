@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: talaba-topshiriq-tizimi
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        value: sqlite:////app/backend/data/topshiriq.db

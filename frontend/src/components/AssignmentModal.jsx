@@ -11,6 +11,7 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
   const [allowedExtensions, setAllowedExtensions] = useState('.txt,.py,.html,.js,.csv,.json,.sql');
   const [checkType, setCheckType] = useState('exact_match');
   const [isActive, setIsActive] = useState(true);
+  const [deadline, setDeadline] = useState('');
 
   // Exact match state
   const [referenceText, setReferenceText] = useState('');
@@ -37,6 +38,7 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
       setAllowedExtensions(editingAssignment.allowed_extensions || '.txt');
       setCheckType(editingAssignment.check_type || 'exact_match');
       setIsActive(Boolean(editingAssignment.is_active));
+      setDeadline(editingAssignment.deadline ? editingAssignment.deadline.slice(0, 16) : '');
 
       const ref = editingAssignment.reference_data || {};
       setReferenceText(ref.reference_text || '');
@@ -77,6 +79,7 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
       setAllowedExtensions('.txt,.py,.html,.js,.csv,.json,.sql');
       setCheckType('exact_match');
       setIsActive(true);
+      setDeadline('');
       setReferenceText('');
       setCaseSensitive(false);
       setRules([{ type: 'contains', value: '', case_sensitive: false }]);
@@ -133,6 +136,7 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
     formData.append('check_type', checkType);
     formData.append('reference_data', JSON.stringify(refData));
     formData.append('is_active', String(isActive));
+    formData.append('deadline', deadline || '');
 
     if (referenceFile) formData.append('reference_file', referenceFile);
     if (sampleFile) formData.append('sample_file', sampleFile);
@@ -250,23 +254,35 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
                 type="text"
                 value={allowedExtensions}
                 onChange={(e) => setAllowedExtensions(e.target.value)}
-                placeholder=".txt,.py,.html,.xlsx"
+                placeholder=".txt,.py,.html,.xlsx,.jpg,.png"
                 className="w-full px-3.5 py-2.5 text-sm glass-input"
               />
             </div>
 
-            <div className="pt-4 sm:pt-5 flex items-center gap-2.5">
-              <input
-                id="assign-active"
-                type="checkbox"
-                checked={isActive}
-                onChange={(e) => setIsActive(e.target.checked)}
-                className="w-4 h-4 rounded accent-indigo-600 cursor-pointer"
-              />
-              <label htmlFor="assign-active" className="text-sm font-medium text-slate-700 cursor-pointer">
-                Topshiriq faol (talabalarga ko‘rinadi)
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                Yakuniy muddat / Deadline (ixtiyoriy)
               </label>
+              <input
+                type="datetime-local"
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm glass-input"
+              />
             </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <input
+              id="assign-active"
+              type="checkbox"
+              checked={isActive}
+              onChange={(e) => setIsActive(e.target.checked)}
+              className="w-4 h-4 rounded accent-indigo-600 cursor-pointer"
+            />
+            <label htmlFor="assign-active" className="text-sm font-medium text-slate-700 cursor-pointer">
+              Topshiriq faol (talabalarga ko‘rinadi)
+            </label>
           </div>
 
           {/* Dynamic Verification Criteria Section */}

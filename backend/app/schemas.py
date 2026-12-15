@@ -85,3 +85,8 @@ class AdminAssignmentOut(BaseModel):
 class OverrideSubmissionRequest(BaseModel):
     status: str = Field(..., pattern="^(correct|wrong)$")
     feedback_message: Optional[str] = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=4, max_length=120)

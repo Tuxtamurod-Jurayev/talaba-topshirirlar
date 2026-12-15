@@ -102,6 +102,7 @@ export const api = {
   // Student
   getStudentMe: () => request('/student/me'),
   getStudentAssignments: () => request('/student/assignments'),
+  getLeaderboard: () => request('/student/leaderboard'),
   downloadSampleFile: (assignmentId, filename) =>
     downloadFile(`/student/assignments/${assignmentId}/sample`, filename || 'namuna'),
   submitAssignment: (assignmentId, file) => {
@@ -172,5 +173,10 @@ export const api = {
   resolveAlert: (alertId) =>
     request(`/admin/alerts/${alertId}/resolve`, {
       method: 'PUT',
+    }),
+  changeAdminPassword: (current_password, new_password) =>
+    request('/admin/password', {
+      method: 'PUT',
+      body: JSON.stringify({ current_password, new_password }),
     }),
 };

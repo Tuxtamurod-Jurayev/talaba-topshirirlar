@@ -1,3 +1,4 @@
+from datetime import timezone
 import uuid
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
@@ -81,9 +82,15 @@ def get_student_assignments(
         elif existing.status != "correct" and sub.status == "correct":
             sub_by_assignment[sub.assignment_id] = sub
 
+    now_utc = utcnow()
     result = []
     for idx, a in enumerate(assignments, start=1):
         sub = sub_by_assignment.get(a.id)
+        dl = a.deadline
+        is_expired = False
+        if dl:
+            dl_utc = dl if dl.tzinfo else dl.replace(tzinfo=timezone.utc)
+            is_expired = now_utc > dl_utc
         result.append(
             {
                 "id": a.id,
@@ -93,6 +100,8 @@ def get_student_assignments(
                 "allowed_extensions": a.allowed_extensions,
                 "check_type": a.check_type,
                 "max_score": a.max_score,
+                "deadline": dl.isoformat() if dl else None,
+                "is_expired": is_expired,
                 "has_sample_file": bool(a.sample_file_path and Path(a.sample_file_path).exists()),
                 "sample_filename": a.sample_filename,
                 "status": sub.status if sub else "not_submitted",
@@ -103,6 +112,39 @@ def get_student_assignments(
             }
         )
     return result
+
+
+@router.get("/leaderboard")
+def get_group_leaderboard(
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    group = db.query(Group).filter(Group.id == student.group_id).first()
+    total_assignments = (
+        db.query(Assignment)
+        .filter(Assignment.group_id == student.group_id, Assignment.is_active == True)
+        .count()
+    )
+    peers = (
+        db.query(Student)
+        .filter(Student.group_id == student.group_id)
+        .order_by(Student.total_score.desc(), Student.last_active_at.asc(), Student.id.asc())
+        .all()
+    )
+    return {
+        "group_name": group.name if group else "",
+        "total_assignments": total_assignments,
+        "leaderboard": [
+            {
+                "rank": idx,
+                "student_id": p.id,
+                "full_name": p.full_name or f"{p.last_name} {p.first_name}",
+                "total_score": p.total_score,
+                "is_me": p.id == student.id,
+            }
+            for idx, p in enumerate(peers, start=1)
+        ],
+    }
 
 
 @router.get("/assignments/{assignment_id}/sample")
@@ -169,6 +211,19 @@ async def submit_assignment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Ushbu topshiriq allaqachon to‘g‘ri bajarilgan va qulflangan.",
         )
+
+    # Deadline check
+    if assignment.deadline:
+        dl_utc = (
+            assignment.deadline
+            if assignment.deadline.tzinfo
+            else assignment.deadline.replace(tzinfo=timezone.utc)
+        )
+        if utcnow() > dl_utc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Ushbu topshiriqni yuklash muddati (deadline) tugagan.",
+            )
 
     original_name = sanitize_filename(file.filename or "submission.txt")
 

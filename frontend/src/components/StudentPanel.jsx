@@ -15,6 +15,8 @@ import {
   ChevronRight,
   AlertCircle,
   RotateCcw,
+  Trophy,
+  CalendarClock,
 } from 'lucide-react';
 import { api } from '../api';
 
@@ -81,6 +83,11 @@ export default function StudentPanel({ onLogout, notify }) {
   const [clientError, setClientError] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+
+  // Group Leaderboard modal
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [leaderboardData, setLeaderboardData] = useState(null);
+  const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -176,6 +183,19 @@ export default function StudentPanel({ onLogout, notify }) {
       await api.downloadSampleFile(a.id, a.sample_filename);
     } catch (err) {
       notify(err.message, 'error');
+    }
+  };
+
+  const openLeaderboard = async () => {
+    setLeaderboardOpen(true);
+    setLoadingLeaderboard(true);
+    try {
+      const data = await api.getLeaderboard();
+      setLeaderboardData(data);
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setLoadingLeaderboard(false);
     }
   };
 
@@ -297,9 +317,14 @@ export default function StudentPanel({ onLogout, notify }) {
             })}
           </div>
 
-          <div className="text-xs text-slate-500 font-medium px-1">
-            Har bir to‘g‘ri topshiriq = <strong className="text-emerald-700">+1 ball</strong>
-          </div>
+          <button
+            type="button"
+            onClick={openLeaderboard}
+            className="btn-glass px-3.5 py-2 text-xs sm:text-sm font-semibold text-indigo-700 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Trophy className="w-4 h-4 text-amber-500" />
+            <span>Guruh reytingi</span>
+          </button>
         </div>
 
         {/* 2. Topshiriqlar ro'yxati */}
@@ -381,11 +406,23 @@ export default function StudentPanel({ onLogout, notify }) {
                   </div>
 
                   <div className="pt-3 border-t border-white/70 flex items-center justify-between gap-2 text-xs">
-                    <span className="px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-slate-600 font-medium truncate max-w-[190px]">
-                      Format: <strong className="text-slate-800">{a.allowed_extensions}</strong>
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-slate-600 font-medium truncate max-w-[165px]">
+                        Format: <strong className="text-slate-800">{a.allowed_extensions}</strong>
+                      </span>
+                      {a.deadline && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-semibold shrink-0 ${
+                            a.is_expired && !isCorrect ? 'badge-wrong' : 'bg-amber-500/12 text-amber-800'
+                          }`}
+                        >
+                          <CalendarClock className="w-3 h-3" />
+                          {a.is_expired && !isCorrect ? 'Muddat tugagan' : formatDate(a.deadline)}
+                        </span>
+                      )}
+                    </div>
 
-                    <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 group-hover:translate-x-0.5 transition-transform">
+                    <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 group-hover:translate-x-0.5 transition-transform shrink-0">
                       {isCorrect ? 'Natijani ko‘rish' : isWrong ? 'Qayta yuklash' : 'Ochish va yuklash'}
                       <ChevronRight className="w-4 h-4" />
                     </span>
@@ -506,6 +543,13 @@ export default function StudentPanel({ onLogout, notify }) {
                   Topshiriq muvaffaqiyatli qabul qilingan va qulflangan (+1 ball umumiy ballingizga qo‘shildi).
                 </span>
               </div>
+            ) : activeAssignment.is_expired ? (
+              <div className="flex items-center gap-2.5 text-xs font-semibold badge-wrong rounded-2xl px-4 py-3.5">
+                <CalendarClock className="w-4 h-4 shrink-0" />
+                <span>
+                  Ushbu topshiriqni yuklash muddati ({formatDate(activeAssignment.deadline)}) tugagan.
+                </span>
+              </div>
             ) : (
               <div className="space-y-3">
                 <label
@@ -581,6 +625,79 @@ export default function StudentPanel({ onLogout, notify }) {
                     </>
                   )}
                 </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Group Leaderboard Modal */}
+      {leaderboardOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-sm"
+          onClick={() => setLeaderboardOpen(false)}
+        >
+          <div
+            className="glass-panel-strong w-full max-w-lg max-h-[85vh] overflow-y-auto p-6 space-y-4 animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 flex items-center justify-center">
+                  <Trophy className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Guruh reytingi ({leaderboardData?.group_name || profile?.group_name})
+                  </h2>
+                  <p className="text-xs text-slate-500">Eng faol talabalar jadvali</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLeaderboardOpen(false)}
+                className="w-8 h-8 rounded-xl btn-glass flex items-center justify-center text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {loadingLeaderboard ? (
+              <div className="py-10 text-center text-sm text-slate-500">Yuklanmoqda...</div>
+            ) : (
+              <div className="space-y-2">
+                {(leaderboardData?.leaderboard || []).map((row) => (
+                  <div
+                    key={row.student_id}
+                    className={`px-4 py-3 rounded-2xl flex items-center justify-between gap-3 text-sm ${
+                      row.is_me
+                        ? 'bg-indigo-500/15 border border-indigo-400/50 font-bold text-indigo-950'
+                        : 'bg-white/60 border border-white/80 text-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold tabular-nums shrink-0 ${
+                          row.rank === 1
+                            ? 'bg-amber-400/30 text-amber-800'
+                            : row.rank === 2
+                            ? 'bg-slate-300/50 text-slate-700'
+                            : row.rank === 3
+                            ? 'bg-orange-300/40 text-orange-800'
+                            : 'bg-slate-900/[0.06] text-slate-500'
+                        }`}
+                      >
+                        {row.rank}
+                      </span>
+                      <span className="truncate">
+                        {row.full_name} {row.is_me && <span className="text-xs text-indigo-600">(Siz)</span>}
+                      </span>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-xs font-bold badge-correct tabular-nums shrink-0">
+                      {row.total_score} / {leaderboardData?.total_assignments || 0}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
           </div>

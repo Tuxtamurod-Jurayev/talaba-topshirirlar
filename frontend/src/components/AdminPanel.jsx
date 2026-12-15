@@ -78,6 +78,12 @@ export default function AdminPanel({ onLogout, notify }) {
   const [selectedStudentDetail, setSelectedStudentDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
+  // Admin password change modal
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [savingPw, setSavingPw] = useState(false);
+
   const loadGroups = useCallback(async () => {
     const data = await api.getAdminGroups();
     setGroups(data);
@@ -209,6 +215,26 @@ export default function AdminPanel({ onLogout, notify }) {
     }
   };
 
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    if (newPw.length < 4) {
+      notify('Yangi parol kamida 4 ta belgidan iborat bo‘lishi kerak.', 'error');
+      return;
+    }
+    setSavingPw(true);
+    try {
+      await api.changeAdminPassword(currentPw, newPw);
+      notify('Admin paroli muvaffaqiyatli o‘zgartirildi.', 'success');
+      setPwModalOpen(false);
+      setCurrentPw('');
+      setNewPw('');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setSavingPw(false);
+    }
+  };
+
   const unresolvedCount = alerts.filter((a) => !a.is_resolved).length;
 
   return (
@@ -237,6 +263,15 @@ export default function AdminPanel({ onLogout, notify }) {
             >
               <Plus className="w-4 h-4" />
               <span>Yangi topshiriq</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPwModalOpen(true)}
+              className="btn-glass px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-700 flex items-center gap-1.5 cursor-pointer"
+              title="Admin parolini o‘zgartirish"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span className="hidden md:inline">Parol</span>
             </button>
             <button
               type="button"
@@ -477,6 +512,11 @@ export default function AdminPanel({ onLogout, notify }) {
                       <span>Formatlar: <strong>{a.allowed_extensions}</strong></span>
                       <span>Yuklanmalar: <strong>{a.submissions_count}</strong></span>
                       <span>To‘g‘ri: <strong className="text-emerald-700">{a.correct_count}</strong></span>
+                      {a.deadline && (
+                        <span className="text-amber-700 font-semibold">
+                          Muddat: {formatDate(a.deadline)}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -829,6 +869,73 @@ export default function AdminPanel({ onLogout, notify }) {
           </div>
         )}
       </main>
+
+      {/* Admin Password Change Modal */}
+      {pwModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-sm"
+          onClick={() => setPwModalOpen(false)}
+        >
+          <div
+            className="glass-panel-strong w-full max-w-md p-6 space-y-4 animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Admin parolini o‘zgartirish</h2>
+              <button
+                type="button"
+                onClick={() => setPwModalOpen(false)}
+                className="w-8 h-8 rounded-xl btn-glass flex items-center justify-center text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleChangePassword} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  Joriy parol
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={currentPw}
+                  onChange={(e) => setCurrentPw(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm glass-input"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  Yangi parol (kamida 4 belgi)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={4}
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm glass-input"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPwModalOpen(false)}
+                  className="btn-glass px-4 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPw}
+                  className="btn-primary px-4 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  {savingPw ? 'Saqlanmoqda...' : 'Parolni saqlash'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Create / Edit Assignment Modal */}
       <AssignmentModal

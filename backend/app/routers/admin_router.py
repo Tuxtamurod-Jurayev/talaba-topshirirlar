@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import csv
 import io
 import json
@@ -10,11 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Q
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
-from ..auth import get_current_admin
+from ..auth import get_current_admin, verify_password, hash_password
 from ..config import REFERENCES_DIR, SAMPLES_DIR, MAX_UPLOAD_SIZE_BYTES
 from ..database import get_db
 from ..models import Admin, Group, Student, Assignment, Submission, PlagiarismAlert
-from ..schemas import GroupUpdateRequest, OverrideSubmissionRequest
+from ..schemas import GroupUpdateRequest, OverrideSubmissionRequest, ChangePasswordRequest
 from ..scoring import recalculate_student_score
 from ..verifier import sanitize_filename
 
@@ -148,6 +149,7 @@ def _serialize_assignment(a: Assignment, db: Session) -> dict:
         "sample_filename": a.sample_filename,
         "max_score": a.max_score,
         "is_active": a.is_active,
+        "deadline": a.deadline.isoformat() if a.deadline else None,
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "submissions_count": subs_count,
         "correct_count": correct_count,
@@ -167,15 +169,42 @@ def list_admin_assignments(
     return [_serialize_assignment(a, db) for a in assignments]
 
 
+def _parse_deadline(deadline_str: Optional[str]) -> Optional[datetime]:
+    if not deadline_str or not deadline_str.strip():
+        return None
+    raw = deadline_str.strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Muddat (deadline) formati noto‘g‘ri.")
+
+
+@router.put("/password")
+def change_admin_password(
+    body: ChangePasswordRequest,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(body.current_password, admin.password_hash):
+        raise HTTPException(status_code=400, detail="Joriy parol noto‘g‘ri.")
+    admin.password_hash = hash_password(body.new_password)
+    db.commit()
+    return {"detail": "Admin paroli muvaffaqiyatli o‘zgartirildi."}
+
+
 @router.post("/assignments", status_code=status.HTTP_201_CREATED)
 async def create_assignment(
     group_target: str = Form(...),  # "all" or group_id string e.g. "1"
     title: str = Form(...),
     description: str = Form(""),
-    allowed_extensions: str = Form(".txt,.py,.html,.js,.csv,.json,.sql,.xlsx,.docx"),
+    allowed_extensions: str = Form(".txt,.py,.html,.js,.csv,.json,.sql,.xlsx,.docx,.jpg,.png,.pdf"),
     check_type: str = Form("exact_match"),
     reference_data: str = Form("{}"),
     is_active: bool = Form(True),
+    deadline: Optional[str] = Form(default=None),
     reference_file: Optional[UploadFile] = File(default=None),
     sample_file: Optional[UploadFile] = File(default=None),
     _: Admin = Depends(get_current_admin),
@@ -226,6 +255,7 @@ async def create_assignment(
         sample_path_str = str(smp_path)
         sample_filename_str = safe_smp
 
+    parsed_deadline = _parse_deadline(deadline)
     created = []
     for grp in target_groups:
         a = Assignment(
@@ -239,6 +269,7 @@ async def create_assignment(
             sample_filename=sample_filename_str,
             max_score=1,
             is_active=is_active,
+            deadline=parsed_deadline,
         )
         db.add(a)
         db.flush()
@@ -258,6 +289,7 @@ async def update_assignment(
     check_type: Optional[str] = Form(default=None),
     reference_data: Optional[str] = Form(default=None),
     is_active: Optional[bool] = Form(default=None),
+    deadline: Optional[str] = Form(default=None),
     reference_file: Optional[UploadFile] = File(default=None),
     sample_file: Optional[UploadFile] = File(default=None),
     _: Admin = Depends(get_current_admin),
@@ -284,6 +316,8 @@ async def update_assignment(
         a.check_type = check_type
     if is_active is not None:
         a.is_active = is_active
+    if deadline is not None:
+        a.deadline = _parse_deadline(deadline)
 
     try:
         current_ref = json.loads(a.reference_data or "{}")

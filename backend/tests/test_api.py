@@ -234,3 +234,37 @@ def test_screenshot_jpg_on_excel_blank_image_and_corrupted_file(client: TestClie
     assert r_ok.json()["status"] == "correct"
     assert r_ok.json()["total_score"] == 1
 
+    # 4. Group Leaderboard returns student's own group ranked
+    lb = client.get("/api/student/leaderboard", headers=s_h)
+    assert lb.status_code == 200
+    assert lb.json()["group_name"] == "BMA-N901U"
+    assert lb.json()["leaderboard"][0]["is_me"] is True
+
+    # 5. Deadline enforcement: set past deadline on assignment #6 -> submission blocked
+    admin_h = _admin_headers(client)
+    a6 = assigns[5]
+    upd = client.put(
+        f"/api/admin/assignments/{a6['id']}",
+        headers=admin_h,
+        data={"deadline": "2020-01-01T00:00"},
+    )
+    assert upd.status_code == 200
+    expired_try = client.post(
+        f"/api/student/assignments/{a6['id']}/submit",
+        headers=s_h,
+        files={"file": ("late.jpg", s_buf.getvalue(), "image/jpeg")},
+    )
+    assert expired_try.status_code == 400
+    assert "muddati" in expired_try.json()["detail"].lower()
+
+    # 6. Admin password change works
+    pw_res = client.put(
+        "/api/admin/password",
+        headers=admin_h,
+        json={"current_password": "12345", "new_password": "newpass99"},
+    )
+    assert pw_res.status_code == 200
+    new_login = client.post("/api/auth/admin/login", json={"username": "admin", "password": "newpass99"})
+    assert new_login.status_code == 200
+
+

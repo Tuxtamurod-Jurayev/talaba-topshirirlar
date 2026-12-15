@@ -80,6 +80,7 @@ class Assignment(Base):
     sample_filename = Column(String(255), nullable=True)
     max_score = Column(Integer, default=1, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    deadline = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     group = relationship("Group", back_populates="assignments")
