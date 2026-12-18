@@ -2,6 +2,20 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Trash2, Upload } from 'lucide-react';
 import { api } from '../api';
 
+function isoToLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function localInputToIso(localVal) {
+  if (!localVal || !localVal.trim()) return '';
+  const d = new Date(localVal);
+  return Number.isNaN(d.getTime()) ? localVal : d.toISOString();
+}
+
 export default function AssignmentModal({ isOpen, onClose, onSaved, groups, editingAssignment, notify }) {
   const isEdit = Boolean(editingAssignment);
 
@@ -22,12 +36,30 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
 
   // Document check state
   const [excelCells, setExcelCells] = useState([{ coord: 'B2', expected: '' }]);
+  const [excelReqValues, setExcelReqValues] = useState('');
+  const [excelReqFormulas, setExcelReqFormulas] = useState('');
   const [docxBlocksText, setDocxBlocksText] = useState('');
+  const [minBlocksMatch, setMinBlocksMatch] = useState('');
+  const [minSlides, setMinSlides] = useState('');
+
+  // Media check state
+  const [minWidth, setMinWidth] = useState('200');
+  const [minHeight, setMinHeight] = useState('150');
+  const [requiredUrlContains, setRequiredUrlContains] = useState('');
 
   // Optional uploaded files
   const [referenceFile, setReferenceFile] = useState(null);
   const [sampleFile, setSampleFile] = useState(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, saving, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -38,7 +70,7 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
       setAllowedExtensions(editingAssignment.allowed_extensions || '.txt');
       setCheckType(editingAssignment.check_type || 'exact_match');
       setIsActive(Boolean(editingAssignment.is_active));
-      setDeadline(editingAssignment.deadline ? editingAssignment.deadline.slice(0, 16) : '');
+      setDeadline(isoToLocalInput(editingAssignment.deadline));
 
       const ref = editingAssignment.reference_data || {};
       setReferenceText(ref.reference_text || '');
@@ -67,11 +99,14 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
         setExcelCells([{ coord: 'B2', expected: '' }]);
       }
 
-      if (Array.isArray(ref.docx_blocks)) {
-        setDocxBlocksText(ref.docx_blocks.join('\n'));
-      } else {
-        setDocxBlocksText('');
-      }
+      setExcelReqValues(Array.isArray(ref.excel_required_values) ? ref.excel_required_values.join(', ') : '');
+      setExcelReqFormulas(Array.isArray(ref.excel_required_formulas) ? ref.excel_required_formulas.join(', ') : '');
+      setDocxBlocksText(Array.isArray(ref.docx_blocks) ? ref.docx_blocks.join('\n') : '');
+      setMinBlocksMatch(ref.min_blocks_match != null ? String(ref.min_blocks_match) : '');
+      setMinSlides(ref.min_slides != null ? String(ref.min_slides) : '');
+      setMinWidth(ref.min_width != null ? String(ref.min_width) : '200');
+      setMinHeight(ref.min_height != null ? String(ref.min_height) : '150');
+      setRequiredUrlContains(ref.required_url_contains || '');
     } else {
       setGroupTarget(groups.length > 0 ? 'all' : '');
       setTitle('');
@@ -84,7 +119,14 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
       setCaseSensitive(false);
       setRules([{ type: 'contains', value: '', case_sensitive: false }]);
       setExcelCells([{ coord: 'B2', expected: '' }]);
+      setExcelReqValues('');
+      setExcelReqFormulas('');
       setDocxBlocksText('');
+      setMinBlocksMatch('');
+      setMinSlides('');
+      setMinWidth('200');
+      setMinHeight('150');
+      setRequiredUrlContains('');
     }
     setReferenceFile(null);
     setSampleFile(null);
@@ -99,7 +141,12 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
       return;
     }
 
-    const refData = {};
+    // Preserve any existing metadata keys if editing with the same check_type
+    const refData =
+      isEdit && editingAssignment?.check_type === checkType && editingAssignment?.reference_data
+        ? { ...editingAssignment.reference_data }
+        : {};
+
     if (checkType === 'exact_match') {
       refData.reference_text = referenceText;
       refData.case_sensitive = caseSensitive;
@@ -114,14 +161,52 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
       });
       if (Object.keys(cellsObj).length > 0) {
         refData.excel_cells = cellsObj;
+      } else {
+        delete refData.excel_cells;
       }
+
+      const reqVals = excelReqValues
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (reqVals.length > 0) refData.excel_required_values = reqVals;
+      else delete refData.excel_required_values;
+
+      const reqFrms = excelReqFormulas
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (reqFrms.length > 0) refData.excel_required_formulas = reqFrms;
+      else delete refData.excel_required_formulas;
+
       const blocks = docxBlocksText
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
       if (blocks.length > 0) {
         refData.docx_blocks = blocks;
+      } else {
+        delete refData.docx_blocks;
       }
+
+      if (minBlocksMatch && Number(minBlocksMatch) > 0) {
+        refData.min_blocks_match = Number(minBlocksMatch);
+      } else {
+        delete refData.min_blocks_match;
+      }
+
+      if (minSlides && Number(minSlides) > 0) {
+        refData.min_slides = Number(minSlides);
+      } else {
+        delete refData.min_slides;
+      }
+    } else if (checkType === 'media_check') {
+      if (minWidth && Number(minWidth) > 0) refData.min_width = Number(minWidth);
+      if (minHeight && Number(minHeight) > 0) refData.min_height = Number(minHeight);
+      if (minSlides && Number(minSlides) > 0) refData.min_slides = Number(minSlides);
+      else delete refData.min_slides;
+      if (requiredUrlContains.trim()) refData.required_url_contains = requiredUrlContains.trim();
+      else delete refData.required_url_contains;
     }
 
     const formData = new FormData();
@@ -136,7 +221,7 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
     formData.append('check_type', checkType);
     formData.append('reference_data', JSON.stringify(refData));
     formData.append('is_active', String(isActive));
-    formData.append('deadline', deadline || '');
+    formData.append('deadline', localInputToIso(deadline));
 
     if (referenceFile) formData.append('reference_file', referenceFile);
     if (sampleFile) formData.append('sample_file', sampleFile);
@@ -160,8 +245,14 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-sm overflow-y-auto">
-      <div className="glass-panel-strong w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-7 animate-fade-in">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-sm overflow-y-auto"
+      onClick={() => { if (!saving) onClose(); }}
+    >
+      <div
+        className="glass-panel-strong w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-7 animate-fade-in"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between mb-5">
           <h2 className="text-lg font-bold text-slate-900">
             {isEdit ? 'Topshiriqni tahrirlash' : 'Yangi topshiriq qo‘shish'}
@@ -412,6 +503,33 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
                   </div>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                      Excel majburiy qiymatlar (vergul bilan):
+                    </div>
+                    <input
+                      type="text"
+                      value={excelReqValues}
+                      onChange={(e) => setExcelReqValues(e.target.value)}
+                      placeholder="253, 233, 270"
+                      className="w-full px-3 py-2 text-xs glass-input font-mono"
+                    />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                      Excel majburiy formulalar (vergul bilan):
+                    </div>
+                    <input
+                      type="text"
+                      value={excelReqFormulas}
+                      onChange={(e) => setExcelReqFormulas(e.target.value)}
+                      placeholder="SUM, AVERAGE"
+                      className="w-full px-3 py-2 text-xs glass-input font-mono"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <div className="text-xs font-semibold text-slate-600 mb-1.5">
                     Word (.docx) majburiy matn bloklari (har bir qatorda bittadan):
@@ -422,6 +540,89 @@ export default function AssignmentModal({ isOpen, onClose, onSaved, groups, edit
                     onChange={(e) => setDocxBlocksText(e.target.value)}
                     placeholder={"Kirish\nAsosiy qism\nXulosa"}
                     className="w-full px-3 py-2 text-xs glass-input"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                      Word min. mos keluvchi bloklar soni:
+                    </div>
+                    <input
+                      type="number"
+                      min="1"
+                      value={minBlocksMatch}
+                      onChange={(e) => setMinBlocksMatch(e.target.value)}
+                      placeholder="Hammasi"
+                      className="w-full px-3 py-2 text-xs glass-input"
+                    />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                      PowerPoint (.pptx) min. slaydlar soni:
+                    </div>
+                    <input
+                      type="number"
+                      min="1"
+                      value={minSlides}
+                      onChange={(e) => setMinSlides(e.target.value)}
+                      placeholder="Masalan: 5"
+                      className="w-full px-3 py-2 text-xs glass-input"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {checkType === 'media_check' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                    Rasm min. kengligi (px):
+                  </div>
+                  <input
+                    type="number"
+                    min="50"
+                    value={minWidth}
+                    onChange={(e) => setMinWidth(e.target.value)}
+                    className="w-full px-3 py-2 text-xs glass-input"
+                  />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                    Rasm min. balandligi (px):
+                  </div>
+                  <input
+                    type="number"
+                    min="50"
+                    value={minHeight}
+                    onChange={(e) => setMinHeight(e.target.value)}
+                    className="w-full px-3 py-2 text-xs glass-input"
+                  />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                    PPTX min. slaydlar soni (ixtiyoriy):
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    value={minSlides}
+                    onChange={(e) => setMinSlides(e.target.value)}
+                    placeholder="3"
+                    className="w-full px-3 py-2 text-xs glass-input"
+                  />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-slate-600 mb-1.5">
+                    Havola (.txt) kalit qismi (ixtiyoriy):
+                  </div>
+                  <input
+                    type="text"
+                    value={requiredUrlContains}
+                    onChange={(e) => setRequiredUrlContains(e.target.value)}
+                    placeholder="forms.gle|docs.google.com/forms"
+                    className="w-full px-3 py-2 text-xs glass-input font-mono"
                   />
                 </div>
               </div>

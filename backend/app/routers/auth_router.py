@@ -5,7 +5,7 @@ from ..auth import verify_password, create_access_token
 from ..database import get_db
 from ..models import Admin, Group, Student, utcnow
 from ..schemas import AdminLoginRequest, StudentLoginRequest
-from ..scoring import normalize_name, clean_display_name, recalculate_student_score
+from ..scoring import recalculate_student_score
 
 router = APIRouter(prefix="/api", tags=["Auth"])
 

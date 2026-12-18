@@ -10,10 +10,12 @@ from pptx import Presentation
 import pytest
 from fastapi.testclient import TestClient
 
-# Use an isolated temporary database for tests
-_tmp_dir = tempfile.TemporaryDirectory()
+# Use an isolated temporary database and uploads directory for tests
+_tmp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp_dir.name) / 'test_topshiriq.db'}"
+os.environ["UPLOADS_DIR"] = str(Path(_tmp_dir.name) / "uploads")
 
+from app.database import engine  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -21,6 +23,7 @@ from app.main import app  # noqa: E402
 def client():
     with TestClient(app) as c:
         yield c
+    engine.dispose()
 
 
 def _admin_headers(client: TestClient):
@@ -266,5 +269,68 @@ def test_screenshot_jpg_on_excel_blank_image_and_corrupted_file(client: TestClie
     assert pw_res.status_code == 200
     new_login = client.post("/api/auth/admin/login", json={"username": "admin", "password": "newpass99"})
     assert new_login.status_code == 200
+
+    # Reset admin password back to 12345 for any subsequent tests
+    new_admin_h = {"Authorization": f"Bearer {new_login.json()['access_token']}"}
+    reset_res = client.put(
+        "/api/admin/password",
+        headers=new_admin_h,
+        json={"current_password": "newpass99", "new_password": "12345"},
+    )
+    assert reset_res.status_code == 200
+
+
+def test_api_404_and_delete_assignment_cascades(client: TestClient):
+    # Unknown /api/* routes must return 404 (not SPA index.html)
+    not_found = client.get("/api/does-not-exist")
+    assert not_found.status_code == 404
+
+    admin_h = _admin_headers(client)
+    groups = client.get("/api/admin/groups", headers=admin_h).json()
+    bma_id = next(g["id"] for g in groups if g["name"] == "BMA-N901U")
+
+    # Create a temporary assignment, submit to it, then delete it and verify score recalculates cleanly
+    create_res = client.post(
+        "/api/admin/assignments",
+        headers=admin_h,
+        data={
+            "group_target": str(bma_id),
+            "title": "Temp Delete Test",
+            "description": "Test",
+            "allowed_extensions": ".txt",
+            "check_type": "exact_match",
+            "reference_data": '{"reference_text": "hello world"}',
+            "is_active": "true",
+        },
+    )
+    assert create_res.status_code == 201
+    temp_id = create_res.json()[0]["id"]
+
+    s_res = client.post(
+        "/api/auth/student/login",
+        json={"username": "abdulboqiyev.abdulloh", "password": "bma90101"},
+    )
+    s_h = {"Authorization": f"Bearer {s_res.json()['access_token']}"}
+    score_before = client.get("/api/student/me", headers=s_h).json()["total_score"]
+
+    sub_res = client.post(
+        f"/api/student/assignments/{temp_id}/submit",
+        headers=s_h,
+        files={"file": ("ans.txt", b"hello world", "text/plain")},
+    )
+    assert sub_res.status_code == 200
+    assert sub_res.json()["status"] == "correct"
+    assert sub_res.json()["total_score"] == score_before + 1
+
+    del_res = client.delete(f"/api/admin/assignments/{temp_id}", headers=admin_h)
+    assert del_res.status_code == 200
+
+    score_after = client.get("/api/student/me", headers=s_h).json()["total_score"]
+    assert score_after == score_before
+
+    # Dashboard & results remain consistent
+    dash = client.get("/api/admin/dashboard", headers=admin_h)
+    assert dash.status_code == 200
+    assert dash.json()["total_students"] == 52
 
 

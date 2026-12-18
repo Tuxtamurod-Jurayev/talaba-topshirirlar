@@ -9,17 +9,25 @@ from typing import Optional
 import openpyxl
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, status
 from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_admin, verify_password, hash_password
-from ..config import REFERENCES_DIR, SAMPLES_DIR, MAX_UPLOAD_SIZE_BYTES
+from ..config import REFERENCES_DIR, SAMPLES_DIR, MAX_UPLOAD_SIZE_BYTES, UPLOAD_CHUNK_SIZE
 from ..database import get_db
 from ..models import Admin, Group, Student, Assignment, Submission, PlagiarismAlert
 from ..schemas import GroupUpdateRequest, OverrideSubmissionRequest, ChangePasswordRequest
 from ..scoring import recalculate_student_score
-from ..verifier import sanitize_filename
+from ..verifier import sanitize_filename, read_upload_limited
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
+
+
+def _safe_spreadsheet_cell(value: str) -> str:
+    """Prevent CSV/Excel formula injection for untrusted text fields."""
+    if value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 # ---------------------- DASHBOARD ----------------------
@@ -31,46 +39,75 @@ def get_dashboard(
 ):
     groups = db.query(Group).order_by(Group.id.asc()).all()
 
-    student_q = db.query(Student)
-    sub_q = db.query(Submission).join(Student, Submission.student_id == Student.id)
-    assign_q = db.query(Assignment)
+    # Aggregate student stats per group in 1 query
+    student_stats_rows = (
+        db.query(
+            Student.group_id,
+            func.count(Student.id),
+            func.coalesce(func.sum(Student.total_score), 0),
+        )
+        .group_by(Student.group_id)
+        .all()
+    )
+    student_stats_by_group = {gid: (cnt, score_sum) for gid, cnt, score_sum in student_stats_rows}
+
+    # Aggregate assignment counts per group in 1 query
+    assign_stats_rows = (
+        db.query(
+            Assignment.group_id,
+            func.count(Assignment.id),
+            func.coalesce(func.sum(case((Assignment.is_active == True, 1), else_=0)), 0),
+        )
+        .group_by(Assignment.group_id)
+        .all()
+    )
+    assign_stats_by_group = {gid: (total_cnt, active_cnt) for gid, total_cnt, active_cnt in assign_stats_rows}
+
+    # Aggregate submission counts per group in 1 query
+    sub_stats_rows = (
+        db.query(
+            Student.group_id,
+            func.count(Submission.id),
+            func.coalesce(func.sum(case((Submission.status == "correct", 1), else_=0)), 0),
+        )
+        .join(Student, Submission.student_id == Student.id)
+        .group_by(Student.group_id)
+        .all()
+    )
+    sub_stats_by_group = {gid: (total_cnt, correct_cnt) for gid, total_cnt, correct_cnt in sub_stats_rows}
 
     if group_id:
-        student_q = student_q.filter(Student.group_id == group_id)
-        sub_q = sub_q.filter(Student.group_id == group_id)
-        assign_q = assign_q.filter(Assignment.group_id == group_id)
+        total_students, score_sum = student_stats_by_group.get(group_id, (0, 0))
+        total_assignments = assign_stats_by_group.get(group_id, (0, 0))[0]
+        total_submissions, correct_submissions = sub_stats_by_group.get(group_id, (0, 0))
+    else:
+        total_students = sum(v[0] for v in student_stats_by_group.values())
+        score_sum = sum(v[1] for v in student_stats_by_group.values())
+        total_assignments = sum(v[0] for v in assign_stats_by_group.values())
+        total_submissions = sum(v[0] for v in sub_stats_by_group.values())
+        correct_submissions = sum(v[1] for v in sub_stats_by_group.values())
 
-    students = student_q.all()
-    total_students = len(students)
-    total_submissions = sub_q.count()
-    correct_submissions = sub_q.filter(Submission.status == "correct").count()
-    total_assignments = assign_q.count()
-    avg_score = round(sum(s.total_score for s in students) / total_students, 2) if total_students else 0.0
+    avg_score = round(score_sum / total_students, 2) if total_students else 0.0
 
     group_stats = []
     for g in groups:
-        g_students = db.query(Student).filter(Student.group_id == g.id).all()
-        g_assignments = db.query(Assignment).filter(Assignment.group_id == g.id, Assignment.is_active == True).count()
-        g_subs = (
-            db.query(Submission)
-            .join(Student, Submission.student_id == Student.id)
-            .filter(Student.group_id == g.id)
-            .count()
-        )
-        g_avg = round(sum(s.total_score for s in g_students) / len(g_students), 2) if g_students else 0.0
+        g_student_cnt, g_score_sum = student_stats_by_group.get(g.id, (0, 0))
+        _, g_active_assigns = assign_stats_by_group.get(g.id, (0, 0))
+        g_subs = sub_stats_by_group.get(g.id, (0, 0))[0]
+        g_avg = round(g_score_sum / g_student_cnt, 2) if g_student_cnt else 0.0
         group_stats.append(
             {
                 "id": g.id,
                 "name": g.name,
                 "code": g.code,
-                "student_count": len(g_students),
-                "assignment_count": g_assignments,
+                "student_count": g_student_cnt,
+                "assignment_count": g_active_assigns,
                 "submission_count": g_subs,
                 "avg_score": g_avg,
             }
         )
 
-    unresolved_alerts = db.query(PlagiarismAlert).filter(PlagiarismAlert.is_resolved == False).count()
+    unresolved_alerts = db.query(func.count(PlagiarismAlert.id)).filter(PlagiarismAlert.is_resolved == False).scalar() or 0
 
     return {
         "total_students": total_students,
@@ -90,20 +127,22 @@ def get_admin_groups(
     db: Session = Depends(get_db),
 ):
     groups = db.query(Group).order_by(Group.id.asc()).all()
-    out = []
-    for g in groups:
-        s_cnt = db.query(Student).filter(Student.group_id == g.id).count()
-        a_cnt = db.query(Assignment).filter(Assignment.group_id == g.id).count()
-        out.append(
-            {
-                "id": g.id,
-                "name": g.name,
-                "code": g.code,
-                "student_count": s_cnt,
-                "assignment_count": a_cnt,
-            }
-        )
-    return out
+    student_counts = dict(
+        db.query(Student.group_id, func.count(Student.id)).group_by(Student.group_id).all()
+    )
+    assign_counts = dict(
+        db.query(Assignment.group_id, func.count(Assignment.id)).group_by(Assignment.group_id).all()
+    )
+    return [
+        {
+            "id": g.id,
+            "name": g.name,
+            "code": g.code,
+            "student_count": student_counts.get(g.id, 0),
+            "assignment_count": assign_counts.get(g.id, 0),
+        }
+        for g in groups
+    ]
 
 
 @router.put("/groups/{group_id}")
@@ -123,14 +162,28 @@ def update_group(
 
 
 # ---------------------- ASSIGNMENTS CRUD ----------------------
-def _serialize_assignment(a: Assignment, db: Session) -> dict:
-    group = db.query(Group).filter(Group.id == a.group_id).first()
-    subs_count = db.query(Submission).filter(Submission.assignment_id == a.id).count()
-    correct_count = (
-        db.query(Submission)
-        .filter(Submission.assignment_id == a.id, Submission.status == "correct")
-        .count()
-    )
+def _serialize_assignment(
+    a: Assignment,
+    db: Session,
+    group_map: Optional[dict[int, str]] = None,
+    sub_stats_map: Optional[dict[int, tuple[int, int]]] = None,
+) -> dict:
+    if group_map is not None:
+        group_name = group_map.get(a.group_id, "")
+    else:
+        group = db.query(Group).filter(Group.id == a.group_id).first()
+        group_name = group.name if group else ""
+
+    if sub_stats_map is not None:
+        subs_count, correct_count = sub_stats_map.get(a.id, (0, 0))
+    else:
+        subs_count = db.query(func.count(Submission.id)).filter(Submission.assignment_id == a.id).scalar() or 0
+        correct_count = (
+            db.query(func.count(Submission.id))
+            .filter(Submission.assignment_id == a.id, Submission.status == "correct")
+            .scalar()
+            or 0
+        )
     try:
         ref_obj = json.loads(a.reference_data or "{}")
     except json.JSONDecodeError:
@@ -139,7 +192,7 @@ def _serialize_assignment(a: Assignment, db: Session) -> dict:
     return {
         "id": a.id,
         "group_id": a.group_id,
-        "group_name": group.name if group else "",
+        "group_name": group_name,
         "title": a.title,
         "description": a.description,
         "allowed_extensions": a.allowed_extensions,
@@ -166,7 +219,23 @@ def list_admin_assignments(
     if group_id:
         q = q.filter(Assignment.group_id == group_id)
     assignments = q.order_by(Assignment.group_id.asc(), Assignment.id.asc()).all()
-    return [_serialize_assignment(a, db) for a in assignments]
+    if not assignments:
+        return []
+
+    group_map = {g.id: g.name for g in db.query(Group).all()}
+    assign_ids = [a.id for a in assignments]
+    sub_stats_rows = (
+        db.query(
+            Submission.assignment_id,
+            func.count(Submission.id),
+            func.coalesce(func.sum(case((Submission.status == "correct", 1), else_=0)), 0),
+        )
+        .filter(Submission.assignment_id.in_(assign_ids))
+        .group_by(Submission.assignment_id)
+        .all()
+    )
+    sub_stats_map = {aid: (tot, corr) for aid, tot, corr in sub_stats_rows}
+    return [_serialize_assignment(a, db, group_map=group_map, sub_stats_map=sub_stats_map) for a in assignments]
 
 
 def _parse_deadline(deadline_str: Optional[str]) -> Optional[datetime]:
@@ -233,8 +302,9 @@ async def create_assignment(
 
     # Save optional reference file
     if reference_file and reference_file.filename:
-        ref_bytes = await reference_file.read()
-        if len(ref_bytes) > MAX_UPLOAD_SIZE_BYTES:
+        try:
+            ref_bytes = await read_upload_limited(reference_file, MAX_UPLOAD_SIZE_BYTES, UPLOAD_CHUNK_SIZE)
+        except ValueError:
             raise HTTPException(status_code=400, detail="Etalon fayl hajmi 10 MB dan oshmasligi kerak.")
         safe_ref = sanitize_filename(reference_file.filename)
         ref_path = REFERENCES_DIR / f"ref_{uuid.uuid4().hex[:10]}_{safe_ref}"
@@ -246,8 +316,9 @@ async def create_assignment(
     sample_path_str = None
     sample_filename_str = None
     if sample_file and sample_file.filename:
-        smp_bytes = await sample_file.read()
-        if len(smp_bytes) > MAX_UPLOAD_SIZE_BYTES:
+        try:
+            smp_bytes = await read_upload_limited(sample_file, MAX_UPLOAD_SIZE_BYTES, UPLOAD_CHUNK_SIZE)
+        except ValueError:
             raise HTTPException(status_code=400, detail="Namunaviy fayl hajmi 10 MB dan oshmasligi kerak.")
         safe_smp = sanitize_filename(sample_file.filename)
         smp_path = SAMPLES_DIR / f"smp_{uuid.uuid4().hex[:10]}_{safe_smp}"
@@ -336,8 +407,9 @@ async def update_assignment(
         current_ref = new_ref
 
     if reference_file and reference_file.filename:
-        ref_bytes = await reference_file.read()
-        if len(ref_bytes) > MAX_UPLOAD_SIZE_BYTES:
+        try:
+            ref_bytes = await read_upload_limited(reference_file, MAX_UPLOAD_SIZE_BYTES, UPLOAD_CHUNK_SIZE)
+        except ValueError:
             raise HTTPException(status_code=400, detail="Etalon fayl hajmi 10 MB dan oshmasligi kerak.")
         safe_ref = sanitize_filename(reference_file.filename)
         ref_path = REFERENCES_DIR / f"ref_{uuid.uuid4().hex[:10]}_{safe_ref}"
@@ -348,8 +420,9 @@ async def update_assignment(
     a.reference_data = json.dumps(current_ref, ensure_ascii=False)
 
     if sample_file and sample_file.filename:
-        smp_bytes = await sample_file.read()
-        if len(smp_bytes) > MAX_UPLOAD_SIZE_BYTES:
+        try:
+            smp_bytes = await read_upload_limited(sample_file, MAX_UPLOAD_SIZE_BYTES, UPLOAD_CHUNK_SIZE)
+        except ValueError:
             raise HTTPException(status_code=400, detail="Namunaviy fayl hajmi 10 MB dan oshmasligi kerak.")
         safe_smp = sanitize_filename(sample_file.filename)
         smp_path = SAMPLES_DIR / f"smp_{uuid.uuid4().hex[:10]}_{safe_smp}"
@@ -372,18 +445,37 @@ def delete_assignment(
     if not a:
         raise HTTPException(status_code=404, detail="Topshiriq topilmadi.")
 
-    affected_student_ids = [
-        row[0]
-        for row in db.query(Submission.student_id)
+    sub_rows = (
+        db.query(Submission.id, Submission.student_id, Submission.file_path)
         .filter(Submission.assignment_id == assignment_id)
-        .distinct()
         .all()
-    ]
+    )
+    sub_ids = [r[0] for r in sub_rows]
+    affected_student_ids = list({r[1] for r in sub_rows})
+    file_paths_to_clean = [r[2] for r in sub_rows if r[2]]
+
+    # Explicitly remove related PlagiarismAlert records
+    db.query(PlagiarismAlert).filter(PlagiarismAlert.assignment_id == assignment_id).delete(
+        synchronize_session=False
+    )
+    if sub_ids:
+        db.query(PlagiarismAlert).filter(
+            (PlagiarismAlert.submission1_id.in_(sub_ids)) | (PlagiarismAlert.submission2_id.in_(sub_ids))
+        ).delete(synchronize_session=False)
+
     db.delete(a)
     db.flush()
     for sid in affected_student_ids:
         recalculate_student_score(db, sid)
     db.commit()
+
+    # Clean up submission files on disk after successful commit
+    for fp in file_paths_to_clean:
+        try:
+            Path(fp).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     return {"detail": "Topshiriq o‘chirildi."}
 
 
@@ -397,14 +489,13 @@ def _build_results_rows(db: Session, group_id: Optional[int], search: Optional[s
     search_low = search.strip().lower() if search else ""
     group_map = {g.id: g.name for g in db.query(Group).all()}
 
-    # Count active assignments per group
-    assign_count_map = {}
-    for gid in group_map.keys():
-        assign_count_map[gid] = (
-            db.query(Assignment)
-            .filter(Assignment.group_id == gid, Assignment.is_active == True)
-            .count()
-        )
+    # Count active assignments per group in 1 aggregate query
+    assign_count_map = dict(
+        db.query(Assignment.group_id, func.count(Assignment.id))
+        .filter(Assignment.is_active == True)
+        .group_by(Assignment.group_id)
+        .all()
+    )
 
     rows = []
     for s in students:
@@ -562,8 +653,8 @@ def export_results(
             writer.writerow(
                 [
                     idx,
-                    r["full_name"],
-                    r["group_name"],
+                    _safe_spreadsheet_cell(r["full_name"]),
+                    _safe_spreadsheet_cell(r["group_name"]),
                     f"{r['completed_count']} / {r['total_assignments']}",
                     r["total_score"],
                     r["last_active_at"] or "",
@@ -586,8 +677,8 @@ def export_results(
         ws.append(
             [
                 idx,
-                r["full_name"],
-                r["group_name"],
+                _safe_spreadsheet_cell(r["full_name"]),
+                _safe_spreadsheet_cell(r["group_name"]),
                 f"{r['completed_count']} / {r['total_assignments']}",
                 r["total_score"],
                 r["last_active_at"] or "",
@@ -630,10 +721,10 @@ def export_student_credentials(
             writer.writerow(
                 [
                     idx,
-                    group_map.get(s.group_id, ""),
-                    s.full_name or f"{s.last_name} {s.first_name}",
-                    s.username,
-                    s.initial_password or "",
+                    _safe_spreadsheet_cell(group_map.get(s.group_id, "")),
+                    _safe_spreadsheet_cell(s.full_name or f"{s.last_name} {s.first_name}"),
+                    _safe_spreadsheet_cell(s.username),
+                    _safe_spreadsheet_cell(s.initial_password or ""),
                 ]
             )
         csv_bytes = ("\ufeff" + output.getvalue()).encode("utf-8")
@@ -651,10 +742,10 @@ def export_student_credentials(
         ws.append(
             [
                 idx,
-                group_map.get(s.group_id, ""),
-                s.full_name or f"{s.last_name} {s.first_name}",
-                s.username,
-                s.initial_password or "",
+                _safe_spreadsheet_cell(group_map.get(s.group_id, "")),
+                _safe_spreadsheet_cell(s.full_name or f"{s.last_name} {s.first_name}"),
+                _safe_spreadsheet_cell(s.username),
+                _safe_spreadsheet_cell(s.initial_password or ""),
             ]
         )
 
@@ -683,20 +774,18 @@ def get_plagiarism_alerts(
     if unresolved_only:
         q = q.filter(PlagiarismAlert.is_resolved == False)
     alerts = q.order_by(PlagiarismAlert.is_resolved.asc(), PlagiarismAlert.created_at.desc()).all()
+    if not alerts:
+        return []
 
-    student_map = {s.id: s for s in db.query(Student).all()}
-    group_map = {g.id: g.name for g in db.query(Group).all()}
-    assign_map = {a.id: a.title for a in db.query(Assignment).all()}
-    sub_map = {
-        s.id: s
-        for s in db.query(Submission)
-        .filter(
-            Submission.id.in_(
-                [a.submission1_id for a in alerts] + [a.submission2_id for a in alerts]
-            )
-        )
-        .all()
-    } if alerts else {}
+    student_ids = {al.student1_id for al in alerts} | {al.student2_id for al in alerts}
+    assign_ids = {al.assignment_id for al in alerts}
+    sub_ids = {al.submission1_id for al in alerts} | {al.submission2_id for al in alerts}
+
+    student_map = {s.id: s for s in db.query(Student).filter(Student.id.in_(student_ids)).all()}
+    group_ids = {s.group_id for s in student_map.values()}
+    group_map = {g.id: g.name for g in db.query(Group).filter(Group.id.in_(group_ids)).all()} if group_ids else {}
+    assign_map = {a.id: a.title for a in db.query(Assignment).filter(Assignment.id.in_(assign_ids)).all()}
+    sub_map = {s.id: s for s in db.query(Submission).filter(Submission.id.in_(sub_ids)).all()}
 
     out = []
     for al in alerts:

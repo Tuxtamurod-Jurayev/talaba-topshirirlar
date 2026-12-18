@@ -65,13 +65,36 @@ async function downloadFile(path, fallbackFilename) {
     headers['Authorization'] = `Bearer ${session.access_token}`;
   }
   const res = await fetch(`${API_BASE}${path}`, { headers });
-  if (!res.ok) {
-    throw new Error('Faylni yuklab olishda xatolik yuz berdi.');
+
+  if (res.status === 401) {
+    clearSession();
+    window.dispatchEvent(new Event('topshiriq:unauthorized'));
+    throw new Error('Sessiya muddati tugagan. Qaytadan kiring.');
   }
+
+  if (!res.ok) {
+    let errMsg = 'Faylni yuklab olishda xatolik yuz berdi.';
+    try {
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const errData = await res.json();
+        errMsg = errData.detail || errData.message || errMsg;
+      }
+    } catch {
+      // ignore parse errors
+    }
+    throw new Error(errMsg);
+  }
+
   const blob = await res.blob();
   const disposition = res.headers.get('content-disposition') || '';
-  const match = disposition.match(/filename="?([^"]+)"?/i);
-  const filename = match ? match[1] : fallbackFilename;
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;\n]+)/i);
+  const asciiMatch = disposition.match(/filename="?([^";\n]+)"?/i);
+  const filename = utf8Match
+    ? decodeURIComponent(utf8Match[1])
+    : asciiMatch
+    ? asciiMatch[1]
+    : fallbackFilename;
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -80,7 +103,7 @@ async function downloadFile(path, fallbackFilename) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export const api = {

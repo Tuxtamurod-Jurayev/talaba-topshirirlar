@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -59,6 +59,7 @@ export default function AdminPanel({ onLogout, notify }) {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [groupFilter, setGroupFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
 
   const [dashboard, setDashboard] = useState(null);
   const [groups, setGroups] = useState([]);
@@ -84,6 +85,11 @@ export default function AdminPanel({ onLogout, notify }) {
   const [newPw, setNewPw] = useState('');
   const [savingPw, setSavingPw] = useState(false);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   const loadGroups = useCallback(async () => {
     const data = await api.getAdminGroups();
     setGroups(data);
@@ -100,9 +106,9 @@ export default function AdminPanel({ onLogout, notify }) {
   }, [groupFilter]);
 
   const loadResults = useCallback(async () => {
-    const data = await api.getAdminResults(groupFilter || null, searchQuery.trim() || null);
+    const data = await api.getAdminResults(groupFilter || null, debouncedSearch || null);
     setResults(data);
-  }, [groupFilter, searchQuery]);
+  }, [groupFilter, debouncedSearch]);
 
   const loadAlerts = useCallback(async () => {
     const data = await api.getAlerts();
@@ -117,9 +123,36 @@ export default function AdminPanel({ onLogout, notify }) {
     }
   }, [loadGroups, loadDashboard, loadAssignments, loadResults, loadAlerts, notify]);
 
+  // Load static/global admin lists once on mount
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    Promise.all([loadGroups(), loadAlerts()]).catch((err) => {
+      notify(err.message || 'Ma’lumotlarni yuklashda xatolik.', 'error');
+    });
+  }, [loadGroups, loadAlerts, notify]);
+
+  // Reload dashboard & assignments only when group filter changes
+  useEffect(() => {
+    Promise.all([loadDashboard(), loadAssignments()]).catch((err) => {
+      notify(err.message || 'Ma’lumotlarni yuklashda xatolik.', 'error');
+    });
+  }, [loadDashboard, loadAssignments, notify]);
+
+  // Reload results when group filter or debounced search changes
+  useEffect(() => {
+    loadResults().catch((err) => {
+      notify(err.message || 'Natijalarni yuklashda xatolik.', 'error');
+    });
+  }, [loadResults, notify]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (pwModalOpen && !savingPw) setPwModalOpen(false);
+      else if (selectedStudentDetail) setSelectedStudentDetail(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pwModalOpen, savingPw, selectedStudentDetail]);
 
   const handleRenameGroup = async (gid) => {
     if (!editingGroupName.trim()) return;
@@ -200,9 +233,33 @@ export default function AdminPanel({ onLogout, notify }) {
     }
   };
 
-  const copyText = (text) => {
-    navigator.clipboard?.writeText(text);
-    notify(`Nusxalandi: ${text}`, 'success');
+  const copyText = async (text) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      notify(`Nusxalandi: ${text}`, 'success');
+    } catch {
+      notify('Nusxalashda xatolik yuz berdi.', 'error');
+    }
+  };
+
+  const handleDownloadSubmission = async (subId, filename) => {
+    try {
+      await api.downloadSubmission(subId, filename);
+    } catch (err) {
+      notify(err.message || 'Faylni yuklab olishda xatolik.', 'error');
+    }
   };
 
   const handleResolveAlert = async (alertId) => {
@@ -235,7 +292,7 @@ export default function AdminPanel({ onLogout, notify }) {
     }
   };
 
-  const unresolvedCount = alerts.filter((a) => !a.is_resolved).length;
+  const unresolvedCount = useMemo(() => alerts.filter((a) => !a.is_resolved).length, [alerts]);
 
   return (
     <div className="relative z-10 min-h-screen pb-16">
@@ -844,7 +901,7 @@ export default function AdminPanel({ onLogout, notify }) {
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             type="button"
-                            onClick={() => api.downloadSubmission(item.subId, item.filename)}
+                            onClick={() => handleDownloadSubmission(item.subId, item.filename)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl btn-glass text-xs font-semibold text-indigo-700 cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -949,8 +1006,14 @@ export default function AdminPanel({ onLogout, notify }) {
 
       {/* Student Submissions Detail Modal */}
       {(selectedStudentDetail || loadingDetail) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-sm">
-          <div className="glass-panel-strong w-full max-w-2xl max-h-[85vh] overflow-y-auto p-6 animate-fade-in">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-sm"
+          onClick={() => { if (!loadingDetail) setSelectedStudentDetail(null); }}
+        >
+          <div
+            className="glass-panel-strong w-full max-w-2xl max-h-[85vh] overflow-y-auto p-6 animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
             {loadingDetail ? (
               <div className="py-12 text-center text-sm text-slate-500">Yuklanmoqda...</div>
             ) : (
@@ -958,7 +1021,8 @@ export default function AdminPanel({ onLogout, notify }) {
                 <div className="flex items-start justify-between gap-3 mb-5">
                   <div>
                     <h2 className="text-lg font-bold text-slate-900">
-                      {selectedStudentDetail.student.first_name} {selectedStudentDetail.student.last_name}
+                      {selectedStudentDetail.student.full_name ||
+                        `${selectedStudentDetail.student.last_name} ${selectedStudentDetail.student.first_name}`}
                     </h2>
                     <div className="flex items-center gap-2 mt-1">
                       <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-500/12 text-indigo-700">
@@ -1016,7 +1080,7 @@ export default function AdminPanel({ onLogout, notify }) {
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => api.downloadSubmission(sub.id, sub.original_filename)}
+                              onClick={() => handleDownloadSubmission(sub.id, sub.original_filename)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl btn-glass font-semibold text-indigo-700 cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />

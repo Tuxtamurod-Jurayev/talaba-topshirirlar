@@ -6,17 +6,17 @@ from .models import Student, Submission, Assignment
 def recalculate_student_score(db: Session, student_id: int) -> int:
     """
     Guarantees duplicate-proof scoring:
-    Each distinct assignment where the student has at least one 'correct' submission awards 1 point (or max_score=1).
+    Each distinct existing assignment where the student has at least one 'correct' submission awards 1 point.
     """
-    correct_assignment_ids = (
-        db.query(Submission.assignment_id)
+    total = (
+        db.query(func.count(func.distinct(Submission.assignment_id)))
+        .join(Assignment, Submission.assignment_id == Assignment.id)
         .filter(Submission.student_id == student_id, Submission.status == "correct")
-        .distinct()
-        .all()
+        .scalar()
+        or 0
     )
-    total = len(correct_assignment_ids)
     student = db.query(Student).filter(Student.id == student_id).first()
-    if student:
+    if student and student.total_score != total:
         student.total_score = total
         db.flush()
     return total

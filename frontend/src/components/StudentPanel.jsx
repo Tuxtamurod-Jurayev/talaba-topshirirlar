@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   LogOut,
   UploadCloud,
@@ -73,6 +73,7 @@ export default function StudentPanel({ onLogout, notify }) {
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [scoreBump, setScoreBump] = useState(false);
+  const scoreBumpTimerRef = useRef(null);
 
   // Quick filter: 'all' | 'not_submitted' | 'correct' | 'wrong'
   const [statusFilter, setStatusFilter] = useState('all');
@@ -103,7 +104,24 @@ export default function StudentPanel({ onLogout, notify }) {
 
   useEffect(() => {
     loadData();
+    return () => {
+      if (scoreBumpTimerRef.current) clearTimeout(scoreBumpTimerRef.current);
+    };
   }, [loadData]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (leaderboardOpen) setLeaderboardOpen(false);
+      else if (activeAssignmentId && !isUploading) {
+        setActiveAssignmentId(null);
+        setSelectedFile(null);
+        setClientError('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [leaderboardOpen, activeAssignmentId, isUploading]);
 
   const activeAssignment = useMemo(
     () => assignments.find((a) => a.id === activeAssignmentId) || null,
@@ -165,7 +183,8 @@ export default function StudentPanel({ onLogout, notify }) {
       if (res.status === 'correct') {
         notify(`To‘g‘ri! +1 ball qo‘shildi. Umumiy ball: ${res.total_score}`, 'success');
         setScoreBump(true);
-        setTimeout(() => setScoreBump(false), 500);
+        if (scoreBumpTimerRef.current) clearTimeout(scoreBumpTimerRef.current);
+        scoreBumpTimerRef.current = setTimeout(() => setScoreBump(false), 500);
       } else {
         notify(res.feedback_message || 'Xato! Qaytadan tekshirib yuklang.', 'error');
       }
@@ -576,7 +595,11 @@ export default function StudentPanel({ onLogout, notify }) {
                     type="file"
                     className="hidden"
                     accept={activeAssignment.allowed_extensions}
-                    onChange={(e) => handleFilePick(e.target.files?.[0])}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      e.target.value = '';
+                      if (picked) handleFilePick(picked);
+                    }}
                     disabled={isUploading}
                   />
                   {selectedFile ? (

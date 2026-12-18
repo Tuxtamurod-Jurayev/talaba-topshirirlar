@@ -17,6 +17,21 @@ def sanitize_filename(filename: str) -> str:
     return name or "uploaded_file"
 
 
+async def read_upload_limited(upload_file: Any, max_bytes: int, chunk_size: int = 256 * 1024) -> bytes:
+    """Read an UploadFile incrementally and abort immediately if it exceeds max_bytes."""
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload_file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("FILE_TOO_LARGE")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def parse_allowed_extensions(allowed_extensions: str) -> List[str]:
     if not allowed_extensions:
         return []
@@ -409,7 +424,7 @@ def _verify_docx(file_path: Path, ref_data: Dict[str, Any]) -> Tuple[bool, str]:
         clean_expected = [b.strip() for b in expected_blocks if str(b).strip()]
         if not clean_expected:
             return False, "Word tekshirish matn bloklari bo‘sh."
-        min_match = int(ref_data.get("min_blocks_match", len(clean_expected)))
+        min_match = max(1, min(int(ref_data.get("min_blocks_match", len(clean_expected))), len(clean_expected)))
         matched = sum(1 for block in clean_expected if block.lower() in sub_full_text)
         if matched >= min_match:
             return True, f"To‘g‘ri! Word hujjatida {matched}/{len(clean_expected)} ta asosiy element topildi (+1 ball)."
@@ -437,7 +452,7 @@ def _verify_pptx(file_path: Path, ref_data: Dict[str, Any]) -> Tuple[bool, str]:
     except Exception as exc:
         return False, f"PowerPoint (.pptx) faylini o‘qishda xatolik: {exc}"
 
-    min_slides = int(ref_data.get("min_slides", 3))
+    min_slides = max(1, int(ref_data.get("min_slides", 3)))
     if slide_count < min_slides:
         return False, f"Xato. Taqdimotda kamida {min_slides} ta slayd bo‘lishi kerak (sizda: {slide_count} ta)."
 
@@ -464,7 +479,6 @@ def _verify_media_check(file_path: Path, ref_data: Dict[str, Any]) -> Tuple[bool
     - Text/Link (.txt): validates required URL pattern (e.g. Google Forms link)
     """
     ext = file_path.suffix.lower()
-    raw = file_path.read_bytes()
 
     if ext in (".png", ".jpg", ".jpeg", ".webp"):
         try:
@@ -486,6 +500,7 @@ def _verify_media_check(file_path: Path, ref_data: Dict[str, Any]) -> Tuple[bool
             return False, "Xato. Yuklangan fayl haqiqiy rasm emas yoki shikastlangan."
 
     if ext == ".pdf":
+        raw = file_path.read_bytes()
         if not raw.startswith(b"%PDF-"):
             return False, "Xato. Yuklangan fayl haqiqiy PDF hujjat emas."
         if len(raw) < 1024:
@@ -497,7 +512,9 @@ def _verify_media_check(file_path: Path, ref_data: Dict[str, Any]) -> Tuple[bool
 
     if ext in (".accdb", ".mdb"):
         # Microsoft Access ACE/Jet DB signature contains 'Standard ACE DB' or 'Standard Jet DB'
-        if b"Standard ACE DB" in raw[:64] or b"Standard Jet DB" in raw[:64]:
+        with file_path.open("rb") as f:
+            header = f.read(64)
+        if b"Standard ACE DB" in header or b"Standard Jet DB" in header:
             return True, "To‘g‘ri! Microsoft Access ma’lumotlar bazasi fayli qabul qilindi (+1 ball)."
         return False, "Xato. Fayl haqiqiy Microsoft Access (.accdb/.mdb) bazasi emas."
 

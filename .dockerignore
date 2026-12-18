@@ -1,0 +1,12 @@
+.git
+.gitignore
+backend/.venv
+backend/data
+backend/uploads
+backend/.pytest_cache
+**/__pycache__
+*.py[cod]
+frontend/node_modules
+frontend/dist
+talabalar_login_parol.xlsx
+start.bat

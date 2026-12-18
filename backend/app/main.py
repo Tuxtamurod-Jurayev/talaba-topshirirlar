@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -24,10 +25,11 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Talabalar topshiriqlarini avtomatik tekshirish va ballash tizimi",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -47,7 +49,7 @@ def health():
 
 
 # Serve built React frontend (frontend/dist) automatically for single-port LAN & Cloud deployment
-FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+FRONTEND_DIST = (Path(__file__).resolve().parent.parent.parent / "frontend" / "dist").resolve()
 if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
@@ -55,7 +57,13 @@ if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(str(candidate))
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint topilmadi.")
+        if full_path:
+            try:
+                candidate = (FRONTEND_DIST / full_path).resolve()
+                if candidate.is_relative_to(FRONTEND_DIST) and candidate.is_file():
+                    return FileResponse(str(candidate))
+            except (ValueError, OSError):
+                pass
         return FileResponse(str(FRONTEND_DIST / "index.html"))

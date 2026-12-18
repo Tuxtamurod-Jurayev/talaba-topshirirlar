@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Optional, List, Tuple
 
 from PIL import Image
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from .models import Submission, Student, Assignment, PlagiarismAlert
@@ -74,29 +75,41 @@ def check_and_record_plagiarism(
     if assignment.id not in same_title_ids:
         same_title_ids.append(assignment.id)
 
-    candidates = (
-        db.query(Submission)
-        .filter(
-            Submission.student_id != student.id,
-            Submission.assignment_id.in_(same_title_ids),
-        )
-        .order_by(Submission.submitted_at.asc())
-        .all()
-    )
+    # Filter candidates in SQL using indexed hash columns to avoid full table scans
+    hash_filters = []
+    if submission.file_hash:
+        hash_filters.append(Submission.file_hash == submission.file_hash)
+    if submission.content_hash:
+        hash_filters.append(Submission.content_hash == submission.content_hash)
 
-    # Also check image duplicates across ALL assignments if this submission is an image
-    # (prevents reusing someone else's image from another task)
-    if submission.image_dhash:
-        img_candidates = (
+    candidates: List[Submission] = []
+    seen_ids: set[int] = set()
+
+    if hash_filters:
+        same_task_matches = (
             db.query(Submission)
             .filter(
                 Submission.student_id != student.id,
-                Submission.image_dhash.isnot(None),
-                Submission.id.notin_([c.id for c in candidates]) if candidates else True,
+                Submission.assignment_id.in_(same_title_ids),
+                or_(*hash_filters),
             )
+            .order_by(Submission.submitted_at.asc())
             .all()
         )
-        candidates.extend(img_candidates)
+        for c in same_task_matches:
+            candidates.append(c)
+            seen_ids.add(c.id)
+
+    # Check image duplicates across ALL assignments if this submission is an image
+    # (prevents reusing someone else's image from another task)
+    if submission.image_dhash:
+        img_q = db.query(Submission).filter(
+            Submission.student_id != student.id,
+            Submission.image_dhash.isnot(None),
+        )
+        if seen_ids:
+            img_q = img_q.filter(Submission.id.notin_(seen_ids))
+        candidates.extend(img_q.order_by(Submission.submitted_at.asc()).all())
 
     matched_by_student: dict[int, Tuple[Submission, str, int]] = {}
 
@@ -139,22 +152,35 @@ def check_and_record_plagiarism(
         "same_content": "bir xil hujjat tarkibi",
     }
 
+    matched_students = {
+        s.id: s
+        for s in db.query(Student).filter(Student.id.in_(list(matched_by_student.keys()))).all()
+    }
+
     for other_student_id, (other_sub, m_type, sim_pct) in matched_by_student.items():
         other_sub.is_flagged_duplicate = True
-        other_student = db.query(Student).filter(Student.id == other_student_id).first()
+        other_student = matched_students.get(other_student_id)
         s1_name = (
             (other_student.full_name or f"{other_student.last_name} {other_student.first_name}")
             if other_student
             else f"Talaba #{other_student_id}"
         )
 
-        # Avoid duplicate alert for same pair + assignment
+        # Avoid duplicate alert for same pair (in either order) + assignment
         exists = (
-            db.query(PlagiarismAlert)
+            db.query(PlagiarismAlert.id)
             .filter(
                 PlagiarismAlert.assignment_id == assignment.id,
-                PlagiarismAlert.student1_id == other_student_id,
-                PlagiarismAlert.student2_id == student.id,
+                or_(
+                    and_(
+                        PlagiarismAlert.student1_id == other_student_id,
+                        PlagiarismAlert.student2_id == student.id,
+                    ),
+                    and_(
+                        PlagiarismAlert.student1_id == student.id,
+                        PlagiarismAlert.student2_id == other_student_id,
+                    ),
+                ),
             )
             .first()
         )

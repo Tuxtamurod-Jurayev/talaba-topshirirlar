@@ -4,9 +4,10 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ..auth import get_current_student
-from ..config import SUBMISSIONS_DIR, MAX_UPLOAD_SIZE_BYTES
+from ..config import SUBMISSIONS_DIR, MAX_UPLOAD_SIZE_BYTES, UPLOAD_CHUNK_SIZE
 from ..database import get_db
 from ..models import Student, Assignment, Submission, Group, utcnow
 from ..scoring import recalculate_student_score
@@ -15,6 +16,7 @@ from ..verifier import (
     validate_extension,
     verify_submission,
     extract_text_for_plagiarism,
+    read_upload_limited,
 )
 from ..plagiarism import (
     compute_sha256,
@@ -37,8 +39,10 @@ def get_student_me(
         .filter(Assignment.group_id == student.group_id, Assignment.is_active == True)
         .count()
     )
+    old_score = student.total_score
     score = recalculate_student_score(db, student.id)
-    db.commit()
+    if score != old_score:
+        db.commit()
 
     return {
         "id": student.id,
@@ -232,36 +236,44 @@ async def submit_assignment(
     if not ok_ext:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=ext_err)
 
-    # Read and enforce max file size (10 MB)
-    content = await file.read()
+    # Read incrementally and enforce max file size (10 MB)
+    try:
+        content = await read_upload_limited(file, MAX_UPLOAD_SIZE_BYTES, UPLOAD_CHUNK_SIZE)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Fayl hajmi 10 MB dan oshmasligi kerak.",
+        )
     if len(content) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Yuklangan fayl bo‘sh. Iltimos, to‘g‘ri fayl tanlang.",
         )
-    if len(content) > MAX_UPLOAD_SIZE_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Fayl hajmi 10 MB dan oshmasligi kerak.",
-        )
 
     # Save file safely (no execution permissions)
     stored_name = f"s{student.id}_a{assignment.id}_{uuid.uuid4().hex[:10]}_{original_name}"
     stored_path = SUBMISSIONS_DIR / stored_name
-    stored_path.write_bytes(content)
 
-    # Compute fingerprints for anti-plagiarism (SHA-256 + Perceptual Image dHash + Normalized Content Hash)
-    file_hash = compute_sha256(content)
-    image_dhash = compute_image_dhash(stored_path)
-    extracted_txt = extract_text_for_plagiarism(stored_path)
-    content_hash = compute_content_hash(extracted_txt)
+    def _process_uploaded_file():
+        stored_path.write_bytes(content)
+        f_hash = compute_sha256(content)
+        img_dhash = compute_image_dhash(stored_path)
+        ext_txt = extract_text_for_plagiarism(stored_path)
+        c_hash = compute_content_hash(ext_txt)
+        ok, fb = verify_submission(
+            file_path=stored_path,
+            check_type=assignment.check_type,
+            reference_data_json=assignment.reference_data,
+        )
+        return f_hash, img_dhash, c_hash, ok, fb
 
-    # Run automatic verification engine
-    is_correct, feedback = verify_submission(
-        file_path=stored_path,
-        check_type=assignment.check_type,
-        reference_data_json=assignment.reference_data,
-    )
+    try:
+        file_hash, image_dhash, content_hash, is_correct, feedback = await run_in_threadpool(
+            _process_uploaded_file
+        )
+    except Exception:
+        stored_path.unlink(missing_ok=True)
+        raise
 
     sub_status = "correct" if is_correct else "wrong"
     score_awarded = 1 if is_correct else 0
@@ -280,20 +292,25 @@ async def submit_assignment(
         feedback_message=feedback,
         submitted_at=utcnow(),
     )
-    db.add(submission)
-    student.last_active_at = utcnow()
-    db.flush()
+    try:
+        db.add(submission)
+        student.last_active_at = utcnow()
+        db.flush()
 
-    # Check if another student submitted an identical file, identical image, or identical content
-    alerts = check_and_record_plagiarism(db, submission, student, assignment)
-    if alerts:
-        submission.feedback_message = (
-            f"{submission.feedback_message} (Diqqat: boshqa talaba ishi bilan bir xillik aniqlandi — adminga xabar yuborildi.)"
-        )
+        # Check if another student submitted an identical file, identical image, or identical content
+        alerts = check_and_record_plagiarism(db, submission, student, assignment)
+        if alerts:
+            submission.feedback_message = (
+                f"{submission.feedback_message} (Diqqat: boshqa talaba ishi bilan bir xillik aniqlandi — adminga xabar yuborildi.)"
+            )
 
-    new_total_score = recalculate_student_score(db, student.id)
-    db.commit()
-    db.refresh(submission)
+        new_total_score = recalculate_student_score(db, student.id)
+        db.commit()
+        db.refresh(submission)
+    except Exception:
+        db.rollback()
+        stored_path.unlink(missing_ok=True)
+        raise
 
     return {
         "submission_id": submission.id,
